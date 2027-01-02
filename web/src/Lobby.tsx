@@ -152,6 +152,7 @@ export function Lobby({
   signIns,
   report,
   onOpen,
+  arrivals = 0,
   onBrowse,
   directoryTick = 0,
   onRetry,
@@ -243,6 +244,9 @@ export function Lobby({
   // again where the page says it cannot reach the server.
   readonly report?: ReactNode;
   readonly onOpen: (channel: string) => void;
+  // Goes up when a link or a notification opened something, or a link could
+  // not be opened and the conversation says so.
+  readonly arrivals?: number;
   // The quick switcher's "Join" rows: show that public channel's directory row.
   // Absent for a viewer with no directory.
   readonly onBrowse?: (channel: string) => void;
@@ -554,6 +558,33 @@ export function Lobby({
   // change is out, Yes waits (replacing), and once it has replaced the
   // credential the question is dropped.
   const replacing = useCredentialReplacing();
+  // On a phone what a link or a notification opened is in Chat (issue #3945),
+  // and a drawer over it closes. A question in Settings stays until answered.
+  // Changed while drawing, so that a linked message already there can take
+  // the focus.
+  const [seenArrivals, setSeenArrivals] = useState(arrivals);
+  if (seenArrivals !== arrivals) {
+    setSeenArrivals(arrivals);
+    // Also in a wide window, which may be a phone on its side.
+    setView('chat');
+    if (phone) {
+      setPanelOpen(false);
+      if (!asking && confirming === null) setSettingsOpen(false);
+    }
+  }
+  // The focus goes to the conversation's heading, as after choosing a channel,
+  // or to a direct message's first control, unless the linked message or
+  // something else there has it already. Once for each: a phone that is turned
+  // later leaves the focus where it is.
+  const answered = useRef(arrivals);
+  useEffect(() => {
+    if (answered.current === arrivals) return;
+    answered.current = arrivals;
+    if (!phone) return;
+    translationOpener.current = null;
+    if (centre.current?.contains(document.activeElement) === true) return;
+    (centre.current?.querySelector<HTMLElement>('[data-dm-entry]') ?? document.getElementById(headingId))?.focus();
+  }, [arrivals, phone]);
   const waitsForPassword = replacing && confirming?.kind === 'here' && confirming.label !== undefined;
   useEffect(
     () =>
