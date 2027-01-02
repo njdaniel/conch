@@ -95,3 +95,4 @@
 95 temporary_room_lifecycle unreleased
 96 channel_voice_mutes unreleased
 97 invite_credentials unreleased
+98 dm_file_numbers unreleased

@@ -1694,6 +1694,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// invites.credential_issuer says 0. Nothing is backfilled: it was not
 	// recorded. The statements are in invite_credentials.go.
 	{name: "invite_credentials", stmts: inviteCredentialsMigration},
+	// 98: dm_file_numbers (issue #3951): the largest number each
+	// conversation ever gave a file, so an expired upload's is not given
+	// again. Each starts at the largest it still has. The statements are in
+	// dm_file_number_migration.go.
+	{name: "dm_file_numbers", stmts: dmFileNumberMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -517,6 +517,9 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		"DROP TRIGGER dm_conversations_no_update",              // migration 98 (issue #3951); it comes back without the column
+		"ALTER TABLE dm_conversations DROP COLUMN newest_file", // migration 98
+		"CREATE TRIGGER dm_conversations_no_update BEFORE UPDATE ON dm_conversations BEGIN SELECT RAISE(ABORT, 'a conversation never changes'); END",
 		"DROP TABLE invite_credentials",                          // migration 97 (issue #3556)
 		"DROP TABLE channel_voice_mutes",                         // migration 96 (issue #3607)
 		"DROP TRIGGER channels_room_stays_closed",                // migration 95 (issue #3236)

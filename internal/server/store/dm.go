@@ -758,16 +758,16 @@ func (s *Store) addDMFile(ctx context.Context, f NewDMFile, credential *int64, c
 		if err := checkUploadQuotaTx(ctx, tx, f.UploaderID, f.Size, f.Quota); err != nil {
 			return err
 		}
-		newest, err := dmNewestFileIDTx(ctx, tx, f.ConversationID)
+		id, err := dmNextFileIDTx(ctx, tx, f.ConversationID)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO dm_files (conversation_id, sequence, uploader_id, filename, media_type, size, sha256, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			f.ConversationID, newest+1, f.UploaderID, f.Filename, f.MediaType, f.Size, f.SHA256, now.Truncate(time.Millisecond).UnixMilli()); err != nil {
+			f.ConversationID, id, f.UploaderID, f.Filename, f.MediaType, f.Size, f.SHA256, now.Truncate(time.Millisecond).UnixMilli()); err != nil {
 			return fmt.Errorf("store: record file in conversation %d: %w", f.ConversationID, err)
 		}
-		out, err = dmFileTx(ctx, tx, f.UploaderID, f.ConversationID, newest+1)
+		out, err = dmFileTx(ctx, tx, f.UploaderID, f.ConversationID, id)
 		if err != nil {
 			return err
 		}

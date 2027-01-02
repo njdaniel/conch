@@ -55,6 +55,11 @@ const (
 // no server has started on it since.
 const settingRestorePending = "restore_pending_start"
 
+// restoreFileNumberGap is how many file numbers a restore skips in every
+// conversation: more than one gives between a backup and its restore, and few
+// enough that the numbers stay safe integers after any count of restores.
+const restoreFileNumberGap = 1_000_000
+
 // RestoreResult is what InvalidateRestored did.
 type RestoreResult struct {
 	// Principals are the principals whose authentication generation moved
@@ -126,7 +131,8 @@ func (s *Store) OnAuthChanged(fn func([]int64)) { s.authChanged = fn }
 // invites_paused, as an operator's pause is, when they were not paused
 // already) and so is guest joining (audited join_settings_changed
 // joining_paused=false->true, as PutJoinSettings audits it, when it was not
-// paused already); live private calls fail with reason restore; the database
+// paused already); live private calls fail with reason restore; every
+// conversation skips file numbers (restoreFileNumberGap); the database
 // is marked restored for StartRestored; and
 // restore_invalidated is audited with the counts.
 // Either all of it commits or none of it does.
@@ -245,6 +251,11 @@ func (s *Store) InvalidateRestored(ctx context.Context, now time.Time) (RestoreR
 				return err
 			}
 			out.JoiningPaused = true
+		}
+		// The backup does not know which numbers conversations gave to files
+		// after it was taken, and a page may still name one.
+		if _, err := tx.ExecContext(ctx, "UPDATE dm_conversations SET newest_file = newest_file + ?", restoreFileNumberGap); err != nil {
+			return fmt.Errorf("store: restore: skip file numbers: %w", err)
 		}
 		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM hooks WHERE revoked_at IS NULL").Scan(&out.Hooks); err != nil {
 			return fmt.Errorf("store: restore: count hooks: %w", err)
