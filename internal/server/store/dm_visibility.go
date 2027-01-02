@@ -893,16 +893,16 @@ func dmAttachableTx(ctx context.Context, q execer, convID, author, fileID int64)
 	return rowID, nil
 }
 
-// dmNewestFileIDTx returns the largest file id convID has issued, 0 for none.
-// Attached files are never deleted; a pending upload is, when it expires
-// (migration 61), so the next id is this plus one and repeats only the id of
-// an upload that expired unattached and was never sent to anyone.
-func dmNewestFileIDTx(ctx context.Context, q execer, convID int64) (int64, error) {
-	var newest int64
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) FROM dm_files WHERE conversation_id = ?`, convID).Scan(&newest); err != nil {
+// dmNextFileIDTx takes the next file id of convID. The conversation keeps the
+// largest it gave (dm_conversations.newest_file), so an id is never given
+// again, not even that of an upload that expired: a message that waits to be
+// sent may still name it. An upload that is rolled back gives its id back.
+func dmNextFileIDTx(ctx context.Context, tx execer, convID int64) (int64, error) {
+	var id int64
+	if err := tx.QueryRowContext(ctx, `UPDATE dm_conversations SET newest_file = newest_file + 1 WHERE id = ? RETURNING newest_file`, convID).Scan(&id); err != nil {
 		return 0, fmt.Errorf("store: number file in conversation %d: %w", convID, err)
 	}
-	return newest, nil
+	return id, nil
 }
 
 // DMFile is the metadata of a file of a conversation. The bytes are the blob

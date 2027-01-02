@@ -253,6 +253,7 @@ store.channelNoticesMigration immutable schema migration statements; read-only
 store.ChannelWideOnly immutable zero Reader value; read-only
 store.credentialNow test_hook clock for credentials; tests replace it
 store.dmFileExpiryMigration immutable schema migration statements; read-only
+store.dmFileNumberMigration immutable schema migration statements; read-only
 store.dmFileSequenceMigration immutable schema migration statements; read-only
 store.dmMigration immutable schema migration statements; read-only
 store.dmPolicyMigrationStatements immutable schema migration statements; read-only

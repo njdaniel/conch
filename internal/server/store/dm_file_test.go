@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 )
 
 // DM file ownership and policy (#2023): an upload follows the send policy,
@@ -146,6 +147,90 @@ func TestDMFileIDsArePerConversation(t *testing.T) {
 		if err != nil || got.ID != 3 || got.ConversationID != ab.ID {
 			t.Errorf("%s reads file 3: %+v, %v", who.Name, got, err)
 		}
+	}
+}
+
+// An upload that expires takes its number with it: the next upload gets a new
+// one, so a message that still waits to be sent with the old number is refused
+// and never carries another file (issue #3951).
+func TestDMFileNumberIsGivenOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// sent is how many of the three uploads a message carries; the rest
+		// expire.
+		sent int
+		next func(f *dmFixture) Principal
+	}{
+		{"the newest upload expires", 2, func(f *dmFixture) Principal { return f.alice }},
+		{"all uploads expire", 0, func(f *dmFixture) Principal { return f.alice }},
+		{"the peer uploads next", 2, func(f *dmFixture) Principal { return f.bob }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDMFixture(t)
+			c := f.openPair(t, f.alice, f.bob)
+			for i := range 3 {
+				file := f.upload(t, c, f.alice, "a.png")
+				if file.ID != int64(i+1) {
+					t.Fatalf("upload %d has the number %d", i+1, file.ID)
+				}
+				if i < tc.sent {
+					f.send(t, c, f.alice, "pic", file.ID)
+				}
+			}
+			if _, n, err := f.s.ExpirePendingUploads(ctx, f.now.Add(time.Hour)); err != nil || n != int64(3-tc.sent) {
+				t.Fatalf("expired %d uploads, %v", n, err)
+			}
+			who := tc.next(f)
+			next := f.upload(t, c, who, "b.png")
+			if next.ID != 4 {
+				t.Errorf("the next upload has the number %d, want 4", next.ID)
+			}
+			if _, _, err := f.s.InsertDMMessage(ctx, DMPost{ConversationID: c.ID, AuthorID: f.alice.ID, Body: "waiting",
+				FileIDs: []int64{3}, ClientNonce: "waiting"}, f.tick()); !errors.Is(err, ErrDMFileNotAttachable) {
+				t.Errorf("a message with the expired number: %v, want ErrDMFileNotAttachable", err)
+			}
+			f.send(t, c, who, "pic", next.ID)
+		})
+	}
+}
+
+// A restored backup does not know the numbers given after it was taken. None
+// of them is given again, in a conversation that had files and in one that had
+// none.
+func TestDMFileNumberIsGivenOnceAfterARestore(t *testing.T) {
+	ctx := context.Background()
+	f := newDMFixture(t)
+	ab, cd := f.openPair(t, f.alice, f.bob), f.openPair(t, f.carol, f.dave)
+	kept := f.upload(t, ab, f.alice, "a.png")
+	f.send(t, ab, f.alice, "pic", kept.ID)
+	path := backup(t, f.s)
+	after := map[int64]int64{}
+	for range 3 {
+		after[ab.ID] = f.upload(t, ab, f.alice, "a.png").ID
+		after[cd.ID] = f.upload(t, cd, f.carol, "c.png").ID
+	}
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := s.InvalidateRestored(ctx, f.now); err != nil {
+		t.Fatal(err)
+	}
+	r := *f
+	r.s = s
+	for _, up := range []struct {
+		c   DMConversation
+		who Principal
+	}{{ab, f.alice}, {cd, f.carol}} {
+		if got := r.upload(t, up.c, up.who, "b.png"); got.ID <= after[up.c.ID] {
+			t.Errorf("the next upload has the number %d; %d was given after the backup", got.ID, after[up.c.ID])
+		}
+	}
+	if got, err := s.DMFileVisibleTo(ctx, f.bob.ID, ab.ID, kept.ID); err != nil || got.Filename != "a.png" {
+		t.Errorf("a file sent before the backup: %+v, %v", got, err)
 	}
 }
 

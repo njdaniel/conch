@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -279,4 +280,30 @@ func TestDMFileUploadValidation(t *testing.T) {
 	}
 	f.srv.cfg.MaxUploadBytes = 0
 	f.wantError(t, f.uploadDM(t, conv.ID, a.tok, "a.png", "x"), http.StatusForbidden, errUploadsDisabled.Code)
+}
+
+// A message that waits to be sent, in another tab or on another device, names
+// an upload that has expired. The same person uploads another file before it
+// is sent: the message is refused and does not take that file (issue #3951).
+func TestWaitingDMMessageDoesNotTakeANewerUpload(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.PendingUploadTTL = time.Hour
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+	send := func(nonce string, file int64) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(schema.PostDMMessageRequestV1{Body: "pic", ClientNonce: nonce, FileIDs: []int64{file}})
+		return f.do(t, http.MethodPost, fmt.Sprintf("/v1/dms/%d/messages", conv.ID), a.tok, string(body))
+	}
+	expired := f.mustUploadDM(t, conv.ID, a.tok, "first.png", "FIRST")
+	f.srv.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	f.srv.sweepUploads(t.Context())
+	newer := f.mustUploadDM(t, conv.ID, a.tok, "second.png", "SECOND")
+	if newer.ID <= expired.ID {
+		t.Errorf("the newer upload has the number %d, after %d", newer.ID, expired.ID)
+	}
+	f.wantError(t, send("waiting", expired.ID), http.StatusConflict, schema.ErrorCodeDMFileNotAttachable)
+	// The newer upload still waits for its own message.
+	if rec := send("own", newer.ID); rec.Code != http.StatusCreated {
+		t.Errorf("sending the newer upload: %d %s", rec.Code, rec.Body)
+	}
 }

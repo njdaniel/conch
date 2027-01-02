@@ -8,8 +8,9 @@ package store
 // samples the uploads of the whole server.
 //
 // Existing rows are numbered per conversation in upload order. A file is never
-// deleted, so the next number (the largest plus one) is never reused. The
-// attach trigger is replaced to keep the number fixed as well.
+// deleted, so the next number (the largest plus one) is never reused. (Since
+// migration 61 one may be, and dm_file_numbers keeps the number.) The attach
+// trigger is replaced to keep the number fixed as well.
 var dmFileSequenceMigration = []string{
 	`ALTER TABLE dm_files ADD COLUMN sequence INTEGER NOT NULL DEFAULT 1
 		CHECK (typeof(sequence) = 'integer' AND sequence > 0)`,
