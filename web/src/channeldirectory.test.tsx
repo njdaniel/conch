@@ -269,17 +269,33 @@ describe('Join', () => {
     expect(document.activeElement).toBe(within(rowOf('ideas')).getByRole('button', { name: 'Join ideas' }));
   });
 
-  it('says so when there is no answer, and changes nothing', async () => {
+  it('#3938 reads the directory again when joining gets no answer', async () => {
     join.mockResolvedValue({ ok: false, failure: 'network' });
     await opened();
+    directory.mockResolvedValue({ ok: true, value: [general, { ...ideas, joined: true }, vault] });
     fireEvent.click(within(rowOf('ideas')).getByRole('button', { name: 'Join ideas' }));
-    await screen.findByText('Cannot reach the server. Nothing was changed; try again.');
+    await screen.findByText('No answer from the server. This page cannot tell whether you joined #ideas.');
+    await screen.findByRole('button', { name: 'Leave ideas' });
     expect(seen.joined).toEqual([]);
-    expect(within(rowOf('ideas')).getByRole('button', { name: 'Join ideas' }).hasAttribute('disabled')).toBe(false);
+    expect(join).toHaveBeenCalledOnce();
+    expect(directory).toHaveBeenCalledTimes(2);
   });
 });
 
 describe('Leave', () => {
+  it('#3938 leaves the warning visible when a fresh directory drops the private channel', async () => {
+    leave.mockResolvedValue({ ok: false, failure: 'invalid' });
+    await opened();
+    directory.mockResolvedValue({ ok: true, value: [general, ideas] });
+    fireEvent.click(within(rowOf('vault')).getByRole('button', { name: 'Leave vault' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, leave' }));
+    await screen.findByText('No answer from the server. This page cannot tell whether you left #vault.');
+    expect(screen.queryByRole('button', { name: 'vault' })).toBeNull();
+    expect(seen.left).toEqual([]);
+    expect(leave).toHaveBeenCalledOnce();
+    expect(directory).toHaveBeenCalledTimes(2);
+  });
+
   it('leaves a public channel at once', async () => {
     leave.mockResolvedValue({ ok: true, value: null });
     await opened();

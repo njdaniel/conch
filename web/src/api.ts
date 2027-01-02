@@ -274,7 +274,9 @@ import { memberSession, operatorSession } from './state/auth';
 import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppearance, type AppearancePreferences } from './appearance';
 
 // Why a call failed. unauthorized is a 401: the server does not accept the
-// credential. network means no answer at all. invalid is any other reply
+// credential. network means no answer at all: a write may have been done all
+// the same. The ways in count one cut off before its end as that too (see
+// readBody). invalid is any other reply
 // (another status, or a body that is not the schema's shape); when the server
 // refused with an error document, code is its code (run_not_found, say).
 export type ApiFailure = 'unauthorized' | 'network' | 'invalid';
@@ -846,7 +848,8 @@ export function hasToken(): boolean {
 // under an operator's tab credential that the next load would prefer (issue
 // #469); forgetStored ends that one first. A credential stored since this page
 // looked (another tab signed in) is not this page's to replace or forget: the
-// answer is 'stored', and the page checks it as on load.
+// answer is 'stored', nothing is sent, and the page checks whose it is before
+// it goes on (issue #3931).
 export async function signIn(candidate: string): Promise<ApiResult<WhoAmIResponseV1> | { readonly ok: false; readonly failure: 'held' | 'stored' }> {
   if (unchecked !== null && !stillStored(unchecked)) unchecked = null;
   if (pending !== null || unchecked !== null) return { ok: false, failure: 'held' };
@@ -920,7 +923,12 @@ export interface Restored {
 // again, or shows the sign-in form): a late answer then changes nothing, and
 // the credential stays one that could not be checked, which signing in does
 // not overwrite.
-export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>> {
+//
+// meant, when given, says whether the person is who this page is for (issue
+// #3931: another tab signed in while this one showed the sign-in page). If
+// not, the answer is 'other' and nothing is taken up: the credential stays
+// where it is, for the tab that stored it.
+export async function restore(signal?: AbortSignal, meant?: (who: WhoAmIResponseV1) => boolean): Promise<ApiResult<Restored> | { readonly ok: false; readonly failure: 'other'; readonly principal: WhoAmIResponseV1 }> {
   pending = null;
   pin(null);
   let held = platform.credentials.read();
@@ -933,8 +941,16 @@ export async function restore(signal?: AbortSignal): Promise<ApiResult<Restored>
     if (result.failure === 'unauthorized') {
       platform.credentials.drop(held);
       unchecked = null;
+      // Another tab may have signed that person out and someone else in while
+      // this was asked. Nothing of this page's has ended then: the one kept
+      // now is checked instead. On load (no meant) the answer stands.
+      if (meant !== undefined && !stillStored(held) && hasToken()) return restore(signal, meant);
     }
     return result;
+  }
+  if (meant !== undefined && !meant(result.value)) {
+    unchecked = null;
+    return { ok: false, failure: 'other', principal: result.value };
   }
   const warn = held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value));
   const visit = held.place === 'lasting' && visitOf(result.value) !== null;
@@ -1093,11 +1109,11 @@ export async function endSignIn(id: number): Promise<ApiResult<null>> {
 // readSent is the answer to a write with the signed-in credential, read as
 // an invite call's is: the server's code, its line and its Retry-After on a
 // refusal, the schema's shape on a success.
-async function readSent<T>(reply: PostReply, check: Validator<T>): Promise<InviteResult<T>> {
+async function readSent<T>(reply: PostReply, check: Validator<T>, cut?: ApiFailure): Promise<InviteResult<T>> {
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   if (!reply.res.ok) return inviteRefused(reply.res);
-  return readBody(reply.res, check);
+  return readBody(reply.res, check, cut);
 }
 
 // readDone is readSent for a write whose answer is its status alone.
@@ -1183,7 +1199,7 @@ export async function resetPassword(signInCode: string, password: string): Promi
   const res = await sendOpen(call('resetPassword'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  return readBody(res, passwordUpdatedResponseV1);
+  return readBody(res, passwordUpdatedResponseV1, 'network');
 }
 
 // An operator's setup (design §5.3): the host makes a one-use setup token
@@ -1214,7 +1230,7 @@ export async function redeemSetupToken(token: string): Promise<InviteResult<Setu
   const res = await sendOpen(call('setupRedeem'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  const redeemed = await readBody(res, redeemSetupTokenResponseV1);
+  const redeemed = await readBody(res, redeemSetupTokenResponseV1, 'network');
   if (!redeemed.ok) return redeemed;
   const held: Held = { token: redeemed.value.token, place: 'tab' };
   if (run !== setupRun) {
@@ -1256,14 +1272,14 @@ async function sendSetup(request: Call, body?: unknown): Promise<PostReply> {
 // /v1/password/mine), replacing any it had: the host-made token is the proof.
 export async function setupPassword(password: string): Promise<InviteResult<PasswordUpdatedResponseV1>> {
   const request: SetPasswordRequestV1 = { password };
-  return readSent(await sendSetup(call('setPassword'), request), passwordUpdatedResponseV1);
+  return readSent(await sendSetup(call('setPassword'), request), passwordUpdatedResponseV1, 'network');
 }
 
 // enrollAuthenticator starts the authenticator's enrolment (POST
 // /v1/totp/enroll): a new secret, shown in this answer and never again. The
 // caller shows it only when asked to, and never while the tab shares.
 export async function enrollAuthenticator(): Promise<InviteResult<TOTPEnrollmentV1>> {
-  return readSent(await sendSetup(call('totpEnroll')), totpEnrollmentV1);
+  return readSent(await sendSetup(call('totpEnroll')), totpEnrollmentV1, 'network');
 }
 
 // confirmAuthenticator proves the enrolment with a code from the app (POST
@@ -1562,13 +1578,13 @@ export async function recoveryCodeStatus(signal?: AbortSignal): Promise<ApiResul
 }
 
 export async function generateRecoveryCodes(signal?: AbortSignal): Promise<InviteResult<RecoveryCodeSetV1>> {
-  return readSent(await authedSend(call('generateRecoveryCodes'), undefined, false, signal), recoveryCodeSetV1);
+  return readSent(await authedSend(call('generateRecoveryCodes'), undefined, false, signal), recoveryCodeSetV1, 'network');
 }
 
 export async function redeemRecoveryCode(request: RedeemRecoveryCodeRequestV1): Promise<InviteResult<PasswordUpdatedResponseV1>> {
   const res = await sendOpen(call('redeemRecoveryCode'), request);
   if (res === null) return { ok: false, failure: 'network' };
-  return res.ok ? readBody(res, passwordUpdatedResponseV1) : inviteRefused(res);
+  return res.ok ? readBody(res, passwordUpdatedResponseV1, 'network') : inviteRefused(res);
 }
 
 export async function recoveryInstructions(): Promise<InviteResult<RecoveryInstructionsV1>> {
@@ -1753,12 +1769,17 @@ async function inviteRefused(res: Response): Promise<InviteRefusal> {
   };
 }
 
-async function readBody<T>(res: Response, check: Validator<T>): Promise<InviteResult<T>> {
+// readBody reads a success's document. cut is what one is called whose
+// connection broke on the way: the ways in (an account, a link, a set of
+// recovery codes) say network, so the page speaks of it as of no answer
+// (issue #3932). One that came whole and is not JSON, or not the schema's
+// shape, is invalid always.
+async function readBody<T>(res: Response, check: Validator<T>, cut: ApiFailure = 'invalid'): Promise<InviteResult<T>> {
   try {
     const parsed: unknown = await res.json();
     if (fromServer(check)(parsed).length === 0) return { ok: true, value: parsed as T };
-  } catch {
-    // Fall through.
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'SyntaxError')) return { ok: false, failure: cut };
   }
   return { ok: false, failure: 'invalid' };
 }
@@ -1842,7 +1863,7 @@ export async function redeemInvite(inviteCode: string, name: string, password: s
   const res = await sendOpen(call('redeemInvite'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  const redeemed = await readBody(res, redeemInviteResponseV1);
+  const redeemed = await readBody(res, redeemInviteResponseV1, 'network');
   if (!redeemed.ok) return redeemed;
   return keepRedeemed(redeemed.value.token, redeemed.value.principal.id, 'lasting');
 }
@@ -1868,7 +1889,7 @@ export async function createAccount(name: string, password: string): Promise<Red
   const res = await sendOpen(call('joinAccount'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  const made = await readBody(res, joinAccountResponseV1);
+  const made = await readBody(res, joinAccountResponseV1, 'network');
   if (!made.ok) return made;
   return keepRedeemed(made.value.token, made.value.principal.id, 'lasting');
 }
@@ -2213,7 +2234,7 @@ export async function redeemSignInLink(signInCode: string): Promise<RedeemResult
   const res = await sendOpen(call('redeemSignInLink'), request);
   if (res === null) return { ok: false, failure: 'network' };
   if (!res.ok) return inviteRefused(res);
-  const redeemed = await readBody(res, redeemSignInLinkResponseV1);
+  const redeemed = await readBody(res, redeemSignInLinkResponseV1, 'network');
   if (!redeemed.ok) return redeemed;
   return keepRedeemed(redeemed.value.token, redeemed.value.principal.id, 'lasting');
 }

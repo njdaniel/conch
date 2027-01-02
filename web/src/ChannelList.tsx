@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
+import { lostAnswer } from './admin/permissions';
 import * as api from './api';
 import { isArchived } from './archived';
 import { Glyph } from './Icons';
@@ -481,6 +482,7 @@ function ChannelRow({
   renderSettings,
   onInvite,
   onLeft,
+  onLeaveLost,
   onUnauthorized,
   register,
   onMove,
@@ -506,6 +508,7 @@ function ChannelRow({
   readonly renderSettings: ((channel: ChannelV0, change: SettingsChange, close: () => void) => ReactNode) | undefined;
   readonly onInvite: ((channel: ChannelV0) => void) | undefined;
   readonly onLeft: ((name: string) => void) | undefined;
+  readonly onLeaveLost: (line: string | null) => void;
   readonly onUnauthorized: (() => void) | undefined;
   readonly register: (name: string, el: HTMLButtonElement | null) => void;
   readonly onMove: (event: KeyboardEvent, from: number) => void;
@@ -590,6 +593,7 @@ function ChannelRow({
     setAskingLeave(false);
     setLeaveBusy(true);
     setLeaveRefusal(null);
+    onLeaveLost(null);
     void api.leaveChannel({ name: channel.name, id: channel.id }).then((result) => {
       leaveSending.current = false;
       if (result.ok) {
@@ -601,9 +605,12 @@ function ChannelRow({
         onUnauthorized?.();
         return;
       }
+      const line = leaveLine(result, channel.name);
+      const lost = lostAnswer(result);
+      if (lost) onLeaveLost(line);
       if (!live.current) return;
       setLeaveBusy(false);
-      setLeaveRefusal(leaveLine(result.failure, result.code));
+      if (!lost) setLeaveRefusal(line);
       more.current?.focus();
     });
   }
@@ -948,6 +955,7 @@ export function ChannelList({
   renderSettings,
   onInvite,
   onLeft,
+  onLeaveLost,
   onUnauthorized,
   onOpen,
   onJoinVoice,
@@ -1000,6 +1008,7 @@ export function ChannelList({
   // Every listed channel is one the viewer belongs to. onLeft removes it after
   // the server accepts Leave; absent, the row offers no Leave channel.
   readonly onLeft?: (name: string) => void;
+  readonly onLeaveLost?: () => void;
   readonly onUnauthorized?: () => void;
   readonly onOpen: (name: string) => void;
   readonly onJoinVoice?: (channel: ChannelV0) => void;
@@ -1032,6 +1041,14 @@ export function ChannelList({
   const indexOf = new Map(shown.map((c, i) => [c.name, i]));
   const sectionId = useId();
   const [note, setNote] = useState('');
+  const [leaveProblem, setLeaveProblem] = useState<string | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  // A fresh list can remove the row that asked to leave.
+  const leaveNotice = leaveProblem === null ? null : <p role="status" className="channel-leave-line notice">{leaveProblem}</p>;
   // The channel a line names: the line goes the moment it is not held.
   const [noteChannel, setNoteChannel] = useState<number | null>(null);
   const heldNote = noteChannel === null || channels.some((c) => c.id === noteChannel) ? note : '';
@@ -1096,7 +1113,7 @@ export function ChannelList({
   }
 
   if (channels.length === 0) {
-    return <p className="empty">{empty}</p>;
+    return <>{leaveNotice}<p className="empty">{empty}</p></>;
   }
   const rowArrange = (channel: ChannelV0): RowArrange | undefined => {
     if (arrangement === undefined) return undefined;
@@ -1160,6 +1177,11 @@ export function ChannelList({
       renderSettings={renderSettings}
       onInvite={onInvite}
       onLeft={onLeft === undefined ? undefined : left}
+      onLeaveLost={(line) => {
+        if (!mounted.current) return;
+        setLeaveProblem(line);
+        if (line !== null) onLeaveLost?.();
+      }}
       onUnauthorized={onUnauthorized}
       register={register}
       onMove={move}
@@ -1171,6 +1193,7 @@ export function ChannelList({
   );
   return (
     <>
+      {leaveNotice}
       {layout.favorites.length === 0 ? null : (
         <div className="channel-group" role="group" aria-label="Favorites">
           <h3 className="channel-group-head">Favorites</h3>

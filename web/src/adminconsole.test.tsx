@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { AdminConsole } from './AdminConsole';
 import { InviteSettings } from './InviteSettings';
-import { canDo, memberLine, permissionName, refusalLine } from './admin/permissions';
+import { canDo, memberLine, permissionName, readRefusalLine } from './admin/permissions';
 import { presetChanges } from './admin/ServerSection';
 import { channelsLine } from './admin/InvitesList';
 import { WhoCanInvite } from './admin/JoiningPanel';
@@ -878,7 +878,7 @@ describe('gating by permission', () => {
     expect(permissionName('manage_members')).toBe('manage members');
     expect(memberLine({ ...member, permissions: ['use_voice', future] })).toBe('You can future_thing. Voice is on.');
     expect(canDo({ ...member, permissions: [future] }, 'manage_members')).toBe(false);
-    expect(refusalLine({ failure: 'invalid', code: 'permission_denied', permission: future }, 'No change.')).toBe('You need the permission to future_thing for that. No change.');
+    expect(readRefusalLine({ failure: 'invalid', code: 'permission_denied', permission: future }, 'No change.')).toBe('You need the permission to future_thing for that. No change.');
   });
 
   it('says nothing of rights where whoami carries none', () => {
@@ -902,7 +902,7 @@ describe('gating by permission', () => {
   });
 
   it('words each refusal by its code', () => {
-    const cases: [Parameters<typeof refusalLine>[0], string][] = [
+    const cases: [Parameters<typeof readRefusalLine>[0], string][] = [
       [{ failure: 'network' }, 'Cannot reach the server. X'],
       [{ failure: 'invalid', code: 'permission_denied' }, 'You do not hold the permission for that. X'],
       [{ failure: 'invalid', code: 'reauth_required' }, 'It needs your password first. X'],
@@ -911,7 +911,7 @@ describe('gating by permission', () => {
       [{ failure: 'invalid', code: 'join_policy_conflict', message: 'schema: bad thing' }, 'Those joining settings cannot stand together. X'],
       [{ failure: 'invalid', code: 'something_new' }, 'The server refused. X'],
     ];
-    for (const [result, line] of cases) expect(refusalLine(result, 'X')).toBe(line);
+    for (const [result, line] of cases) expect(readRefusalLine(result, 'X')).toBe(line);
   });
 
   it('works out what a preset changes in the members’ column', () => {
@@ -1144,7 +1144,7 @@ describe('the first-owner setup choice', () => {
     await waitFor(() => {
       expect(card()).toBeNull();
     });
-    expect(refusalLine({ failure: 'invalid', code: 'setup_already_chosen' }, 'Nothing was changed.')).toBe(
+    expect(readRefusalLine({ failure: 'invalid', code: 'setup_already_chosen' }, 'Nothing was changed.')).toBe(
       'What members can do was already chosen for this server. Nothing was changed.',
     );
   });

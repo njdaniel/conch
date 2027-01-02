@@ -234,8 +234,8 @@ describe('a refusal', () => {
     { name: 'reauth_required', result: { ok: false, failure: 'invalid', code: 'reauth_required', message: hostile }, line: 'Nothing was changed: it needs your password first.' },
     { name: 'channel_not_found', result: { ok: false, failure: 'invalid', code: 'channel_not_found', message: hostile }, line: 'That channel is gone, or you can no longer see it.' },
     { name: 'an unknown code', result: { ok: false, failure: 'invalid', code: 'something_new', message: hostile }, line: 'The server could not change the channel. Nothing was changed.' },
-    { name: 'no code', result: { ok: false, failure: 'invalid', message: hostile }, line: 'The server could not change the channel. Nothing was changed.' },
-    { name: 'no answer', result: { ok: false, failure: 'network' }, line: 'Cannot reach the server. Nothing was changed; try again.' },
+    { name: 'no code', result: { ok: false, failure: 'invalid', message: hostile }, line: 'No answer from the server. This page cannot tell whether the channel was changed.' },
+    { name: 'no answer', result: { ok: false, failure: 'network' }, line: 'No answer from the server. This page cannot tell whether the channel was changed.' },
   ];
   it.each(cases)('for $name is the page\'s own words, never the server\'s', async ({ result, line }) => {
     settings.mockResolvedValue(result);

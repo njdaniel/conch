@@ -773,7 +773,7 @@ describe('refusals', () => {
     const row = rowOf(region, 'member-1');
     await choose(row, 'member-1', 'Turn voice off');
     await yes(row, 'Yes, turn voice off');
-    expect(await within(row).findByText('Cannot reach the server. Voice was not changed.')).toBeTruthy();
+    expect(await within(row).findByText(`No answer from the server. This page cannot tell whether voice was changed.`)).toBeTruthy();
   });
 });
 
@@ -1616,5 +1616,61 @@ describe('buttons while their request runs (#3777)', () => {
     fireEvent.change(within(row).getByLabelText('Name for it'), { target: { value: 'ci' } });
     pressTwice(within(row).getByRole('button', { name: 'Make credential' }));
     await posted(calls, 'POST', /credentials$/);
+  });
+});
+
+// Issue #3934: a write whose answer was lost may have been done. The page
+// says it cannot tell, reads the list again and sends nothing again.
+describe('a lost answer', () => {
+  const cut = () => Promise.reject(new TypeError('cut'));
+  const signOut = 'use “Sign out everywhere…” in their ⋯ menu.';
+  const reads = (calls: readonly Call[]) => calls.filter((c) => c.path === '/v1/directory/members').length;
+
+  async function says(row: HTMLElement, line: string, calls: readonly Call[], before: number) {
+    expect(await within(row).findByText(line)).toBeTruthy();
+    await waitFor(() => {
+      expect(reads(calls)).toBeGreaterThan(before);
+    });
+  }
+
+  it('for a credential says one may exist and how to revoke it', async () => {
+    const calls = serve(owner, { routes: { 'POST /v1/principals/3/credentials': cut } });
+    const row = rowOf(await open(), 'member-1');
+    await choose(row, 'member-1', 'Make a credential that acts as this person…');
+    fireEvent.change(within(row).getByRole('textbox'), { target: { value: 'laptop' } });
+    const before = reads(calls);
+    fireEvent.click(within(row).getByRole('button', { name: 'Make credential' }));
+    await says(row, `No answer from the server. This page cannot tell whether a credential was made. A credential that acts as member-1 may exist now, and its secret cannot be shown again. To revoke it, ${signOut}`, calls, before);
+    expect(within(row).getByRole<HTMLInputElement>('textbox').value).toBe('laptop');
+    expect(sent(calls, 'POST', /credentials$/)).toHaveLength(1);
+  });
+
+  it('for a sign-in link says one may exist and how to close it', async () => {
+    const calls = serve(owner, { routes: { 'POST /v1/principals/3/sign-in-links': cut } });
+    const row = rowOf(await open(), 'member-1');
+    await choose(row, 'member-1', 'Make a link that signs in as this person…');
+    const before = reads(calls);
+    fireEvent.click(within(row).getByRole('button', { name: /^Make link/ }));
+    await says(row, `No answer from the server. This page cannot tell whether a link was made. A link that signs in as member-1 may exist now, and it cannot be shown again. To close it, ${signOut}`, calls, before);
+  });
+
+  it('for a role says nothing about what it was left as', async () => {
+    const calls = serve(owner, { routes: { 'PUT /v1/principals/3/role': cut } });
+    const row = rowOf(await open(), 'member-1');
+    await choose(row, 'member-1', 'Change role…');
+    fireEvent.click(within(row).getByRole('radio', { name: 'Operator' }));
+    const before = reads(calls);
+    fireEvent.click(within(row).getByRole('button', { name: 'Make an operator' }));
+    await says(row, 'No answer from the server. This page cannot tell whether the role was changed.', calls, before);
+    expect(sent(calls, 'PUT', /role$/)).toHaveLength(1);
+  });
+
+  it('keeps the words of a refusal the server gave', async () => {
+    serve(owner, { routes: { 'PUT /v1/principals/3/role': () => refusal(403, 'forbidden') } });
+    const row = rowOf(await open(), 'member-1');
+    await choose(row, 'member-1', 'Change role…');
+    fireEvent.click(within(row).getByRole('radio', { name: 'Operator' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Make an operator' }));
+    expect(await within(row).findByText('The server does not allow you to do that. The role was not changed.')).toBeTruthy();
   });
 });

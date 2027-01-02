@@ -62,7 +62,7 @@ describe('YourServers', () => {
   it('refuses an address that is not a server and keeps what was typed', () => {
     render(<YourServers self={self} unread={0} />);
     add('http://plain.example');
-    expect(screen.getByRole('status').textContent).toContain('Not a server address: http://plain.example');
+    expect(screen.getByRole('alert').textContent).toContain('Not a server address: http://plain.example');
     expect(addField().value).toBe('http://plain.example');
     expect(localStorage.getItem(serversKey)).toBe('');
   });
@@ -104,5 +104,26 @@ describe('YourServers', () => {
     localStorage.setItem(serversKey, 'https://c.example');
     fireEvent(window, new StorageEvent('storage', { key: serversKey, storageArea: localStorage }));
     expect(within(list()).getByRole('link', { name: 'c.example' })).toBeTruthy();
+  });
+});
+
+describe('an address that names no host (issue #3934)', () => {
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
+
+  it.each(['not a server', 'not!a!server'])('refuses %j in words, beside the field', (typed) => {
+    render(<YourServers self={self} unread={0} />);
+    const field = screen.getByLabelText<HTMLInputElement>('Add a server');
+    fireEvent.change(field, { target: { value: typed } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByRole('alert').textContent).toBe(`Not a server address: ${typed}. Use an address such as chat.example.org.`);
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(field.getAttribute('aria-describedby')?.split(' ')).toContain(screen.getByRole('alert').id);
+    expect(field.value).toBe(typed);
+    expect(localStorage.getItem(serversKey)).toBe('');
+    fireEvent.input(field, { target: { value: 'a.example' } });
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

@@ -16,6 +16,7 @@ import { useEffect, useId, useRef, useState, type ReactNode, type RefObject, typ
 import * as api from './api';
 import { busyButton } from './busyButton';
 import { ariaShortcut, navigationShortcuts } from './KeyboardShortcuts';
+import { noAnswer } from './noAnswer';
 import { RecoveryCodes } from './RecoveryCodes';
 import { grouped, revealLimits, sharingLine, useTabSharing } from './Reveal';
 import type { TOTPEnrollmentV1 } from './schema/auth';
@@ -43,7 +44,7 @@ type Line = { readonly text: string; readonly refused: boolean };
 
 // The words for a refusal every password write shares.
 function passwordRefusal(result: { readonly failure: api.ApiFailure; readonly code?: string; readonly message?: string; readonly retryAfter?: number }, wrong: string): string {
-  if (result.failure === 'network') return 'No answer from the server, so the page cannot tell whether the password changed. If the old one stops working, use the new one.';
+  if (result.failure === 'network') return noAnswer('the password changed', 'If the old one stops working, use the new one.');
   switch (result.code) {
     case 'auth_failed':
       return wrong;
@@ -302,7 +303,7 @@ export function PasswordSettings({
           </p>
         </div>
       </div>
-      {hasPassword && !insecure ? <RecoveryCodeSettings onUnauthorized={onUnauthorized} /> : null}
+      {hasPassword && !insecure ? <RecoveryCodeSettings principal={who.id} onUnauthorized={onUnauthorized} /> : null}
       {hasPassword && !insecure && operator ? (
         <AuthenticatorSettings enrolled={who.auth?.totp_enrolled === true} held={held} onChanged={onChanged} onUnauthorized={onUnauthorized} />
       ) : null}
@@ -345,7 +346,7 @@ const signsOutElsewhere =
 
 // authenticatorRefusal is the line for a refused enrolment or removal.
 function authenticatorRefusal(result: { readonly failure: api.ApiFailure; readonly code?: string; readonly retryAfter?: number }): string {
-  if (result.failure === 'network') return 'No answer from the server, so the page cannot tell whether anything changed. Try again.';
+  if (result.failure === 'network') return noAnswer('anything changed', 'Try again.');
   switch (result.code) {
     case 'auth_failed':
       return 'The password or the code is not right. Check the app’s clock, and try the next code it shows.';
@@ -638,7 +639,7 @@ export function AuthenticatorSettings({
   );
 }
 
-function RecoveryCodeSettings({ onUnauthorized }: { readonly onUnauthorized: () => void }) {
+function RecoveryCodeSettings({ principal, onUnauthorized }: { readonly principal: number; readonly onUnauthorized: () => void }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   return (
@@ -647,7 +648,7 @@ function RecoveryCodeSettings({ onUnauthorized }: { readonly onUnauthorized: () 
         Recovery codes
       </button>
       <section id={id} aria-label="Recovery codes" hidden={!open}>
-        {open ? <RecoveryCodes onUnauthorized={onUnauthorized} /> : null}
+        {open ? <RecoveryCodes principal={principal} onUnauthorized={onUnauthorized} /> : null}
       </section>
     </div>
   );

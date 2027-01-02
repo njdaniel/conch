@@ -1239,12 +1239,57 @@ describe('member links', () => {
     expect(document.activeElement).toBe(toggle);
   });
 
-  it('says it cannot reach the server when the answer does not come', async () => {
-    forMember({ 'POST /v2/invites': () => Promise.reject(new TypeError('Failed to fetch')) });
+  it('#3938 lists an invite whose answer was lost and keeps what was typed', async () => {
+    let made = false;
+    const calls = forMember({
+      'GET /v2/invites': () => json({ invites: made ? [linkOf(3, member.id)] : [] }),
+      'POST /v2/invites': () => {
+        made = true;
+        return Promise.reject(new TypeError('cut'));
+      },
+    });
     render(<App origin={origin} />);
-    const panel = await openPanel();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Make link' }));
-    expect(await within(panel).findByText('Cannot reach the server. Try again.')).toBeDefined();
+    const panel = within(await openPanel());
+    await panel.findByText('None yet.');
+    fireEvent.click(panel.getByRole('checkbox', { name: 'Limit the number of people' }));
+    const cap = panel.getByRole<HTMLInputElement>('spinbutton', { name: 'At most' });
+    fireEvent.change(cap, { target: { value: '2' } });
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByText('No answer from the server. This page cannot tell whether the link was made. It may exist now: look for it below before you make another.');
+    const list = within(await panel.findByRole('list', { name: 'Your links' }));
+    expect(list.getByRole('button', { name: 'Close' })).toBeDefined();
+    expect(cap.value).toBe('2');
+    expect(calls.filter((call) => call.path === '/v2/invites').map((call) => call.method)).toEqual(['GET', 'POST', 'GET']);
+  });
+
+  it.each(['close', 'disable'] as const)('#3938 rereads the invites after a lost answer to %s', async (action) => {
+    const disabling = action === 'disable';
+    const write = disabling ? '/v1/invites/3/disable-joiners' : '/v1/invites/3';
+    let attempts = 0;
+    const calls = forOperator({
+      'GET /v2/invites': () => json({ invites: [linkOf(3, operator.id, { joiners: 2, uses: 2, ...(attempts === 2 ? { closed_at: created_at } : {}) })] }),
+      [`${disabling ? 'POST' : 'DELETE'} ${write}`]: (call) => {
+        if ((call.body as { dry_run?: boolean } | null)?.dry_run === true) return json({ dry_run: true, count: 2, principal_ids: [20, 21] });
+        attempts++;
+        if (attempts === 1) return json({ code: 'forbidden', message: 'no' }, 403);
+        return Promise.reject(new TypeError('cut'));
+      },
+    });
+    render(<App origin={origin} />);
+    const panel = within(await openPanel());
+    const list = within(await panel.findByRole('list', { name: 'Your links' }));
+    const press = async () => {
+      fireEvent.click(list.getByRole('button', { name: disabling ? 'Disable joiners' : 'Close' }));
+      if (disabling) fireEvent.click(await list.findByRole('button', { name: 'Disable 2 people' }));
+    };
+    await press();
+    await panel.findByText(`The server does not allow you to ${disabling ? 'disable the people who joined' : 'close that link'}.`);
+    await press();
+    await panel.findByText(`No answer from the server. This page cannot tell whether ${disabling ? 'the people who joined were disabled and the link was closed' : 'the link was closed'}.`);
+    await list.findByText('Closed', { exact: true });
+    expect(list.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(calls.filter((call) => call.path === '/v2/invites' && call.method === 'GET')).toHaveLength(2);
+    expect(calls.filter((call) => call.path === write && (call.body as { dry_run?: boolean } | null)?.dry_run !== true)).toHaveLength(2);
   });
 
   it('closes on Escape, and focus goes back to Invite someone', async () => {

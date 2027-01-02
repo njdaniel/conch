@@ -1,11 +1,12 @@
+import { lostAnswer, writeRefusalLine } from './admin/permissions';
 import * as api from './api';
 import { channelMismatch, channelMovedLine } from './channelTarget';
 
 // Leave refusals use the page's own words, by the server's code; the server's
 // message is never shown.
-export function leaveLine(failure: api.ApiFailure, code: string | undefined): string {
-  if (failure === 'network') return 'Cannot reach the server. Nothing was changed; try again.';
-  switch (code) {
+export function leaveLine(result: api.InviteRefusal, name: string): string {
+  if (lostAnswer(result)) return writeRefusalLine(result, '', `you left #${name}`);
+  switch (result.code) {
     case 'channel_last_member':
       return 'You are the last member of this private channel. Add someone else before you leave.';
     case api.channelNotFound:

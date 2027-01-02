@@ -782,24 +782,26 @@ export function Composer({
       />
       {/* After the box in tab order, so it costs the log nothing; at every width it
           is closed until this button opens it. */}
-      <FormatBar editable={editable} onFormat={applyFormatting} onClosed={() => { textarea.current?.focus(); }} />
-      <button
-        ref={emojiButton}
-        type="button"
-        className="attach-image emoji-trigger"
-        aria-label="Add emoji"
-        aria-haspopup="dialog"
-        aria-expanded={emojiOpen && editable}
-        disabled={!enabled || busy}
-        onClick={() => { setEmojiOpen(!emojiOpen); }}
-      >
-        <Glyph name="smile" />
-        <span className="label">Add emoji</span>
-      </button>
-      <button type="submit" className="primary send" disabled={!canSend} aria-keyshortcuts={ariaShortcut(messageShortcuts.send.shortcut)}>
-        <Glyph name="send" />
-        <span className="label">Send</span>
-      </button>
+      <div className="composer-actions">
+        <FormatBar editable={editable} onFormat={applyFormatting} onClosed={() => { textarea.current?.focus(); }} />
+        <button
+          ref={emojiButton}
+          type="button"
+          className="attach-image emoji-trigger"
+          aria-label="Add emoji"
+          aria-haspopup="dialog"
+          aria-expanded={emojiOpen && editable}
+          disabled={!enabled || busy}
+          onClick={() => { setEmojiOpen(!emojiOpen); }}
+        >
+          <Glyph name="smile" />
+          <span className="label">Add emoji</span>
+        </button>
+        <button type="submit" className="primary send" disabled={!canSend} aria-keyshortcuts={ariaShortcut(messageShortcuts.send.shortcut)}>
+          <Glyph name="send" />
+          <span className="label">Send</span>
+        </button>
+      </div>
       </div>
       <PausedLine id={pausedId} paused={paused} text={pausedText} held={held.count} />
       {target.refusal === null ? null : <p role="alert" className="notice">{target.refusal}</p>}

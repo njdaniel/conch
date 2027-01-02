@@ -1955,3 +1955,25 @@ const settledHere = () =>
   act(async () => {
     for (let hop = 0; hop < 3; hop++) await new Promise<void>((resolve) => setTimeout(resolve, 0));
   });
+
+describe('a save whose answer was lost (issue #3934)', () => {
+  it('says it cannot tell, reads the document again and sends once', async () => {
+    let saved = false;
+    const without = memberRights.filter((p) => p !== 'use_voice' && p !== 'share_screen');
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(permissionsDoc(saved ? 3 : 2, saved ? { member: without } : {})),
+      'PUT /v1/permissions': () => {
+        saved = true;
+        return Promise.reject(new TypeError('cut'));
+      },
+    });
+    const region = await open(ownerToken);
+    fireEvent.click(cell(region, 'share_screen', 'member'));
+    await save(region);
+    expect(await within(region).findByText('No answer from the server. This page cannot tell whether it was saved.')).toBeTruthy();
+    await waitFor(() => {
+      expect(cell(region, 'share_screen', 'member').checked).toBe(false);
+    });
+    expect(puts(calls)).toHaveLength(1);
+  });
+});

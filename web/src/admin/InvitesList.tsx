@@ -18,7 +18,7 @@ import * as api from '../api';
 import { busyButton } from '../busyButton';
 import type { InviteJoinerV1, InviteV2 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
-import { canDo, reasonFor, refusalLine } from './permissions';
+import { canDo, lostAnswer, readRefusalLine, reasonFor, writeRefusalLine } from './permissions';
 import { dateTimeOf } from '../time';
 
 type Line = { readonly text: string; readonly refused: boolean };
@@ -78,7 +78,7 @@ export function InvitesList({ who, open, onUnauthorized }: { readonly who: WhoAm
     void api.memberLinkJoiners(invite.id).then((result) => {
       if (result.ok) setJoiners((was) => new Map(was).set(invite.id, result.value));
       else if (result.failure === 'unauthorized') onUnauthorized();
-      else setLine({ text: refusalLine(result, 'The joiners were not read.'), refused: true });
+      else setLine({ text: readRefusalLine(result, 'The joiners were not read.'), refused: true });
     });
   }
 
@@ -92,7 +92,10 @@ export function InvitesList({ who, open, onUnauthorized }: { readonly who: WhoAm
         setLine({ text: `Link #${String(invite.id)} is closed.`, refused: false });
         read();
       } else if (result.failure === 'unauthorized') onUnauthorized();
-      else setLine({ text: refusalLine(result, 'The link was not closed.'), refused: true });
+      else {
+        setLine({ text: writeRefusalLine(result, 'The link was not closed.', 'the link was closed'), refused: true });
+        if (lostAnswer(result)) read();
+      }
     });
   }
 
@@ -102,7 +105,7 @@ export function InvitesList({ who, open, onUnauthorized }: { readonly who: WhoAm
     void api.disableJoiners(invite.id, true).then((result) => {
       if (result.ok) setAsking({ id: invite.id, count: result.value.count });
       else if (result.failure === 'unauthorized') onUnauthorized();
-      else setLine({ text: refusalLine(result, 'No one was disabled.'), refused: true });
+      else setLine({ text: readRefusalLine(result, 'No one was disabled.'), refused: true });
     });
   }
 
@@ -118,7 +121,13 @@ export function InvitesList({ who, open, onUnauthorized }: { readonly who: WhoAm
         setJoiners(new Map());
         read();
       } else if (result.failure === 'unauthorized') onUnauthorized();
-      else setLine({ text: refusalLine(result, 'No one was disabled.'), refused: true });
+      else {
+        setLine({ text: writeRefusalLine(result, 'No one was disabled.', 'anyone was disabled'), refused: true });
+        if (lostAnswer(result)) {
+          setJoiners(new Map());
+          read();
+        }
+      }
     });
   }
 

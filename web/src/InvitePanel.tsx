@@ -26,7 +26,7 @@ import { useCallback, useContext, useEffect, useId, useRef, useState, type Synth
 import * as api from './api';
 import { busyButton } from './busyButton';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from './appLimit';
-import { canDo } from './admin/permissions';
+import { canDo, lostAnswer, readRefusalLine, writeRefusalLine } from './admin/permissions';
 import { clock } from './Conversation';
 import { Glyph } from './Icons';
 import { waitWords } from './Invite';
@@ -100,9 +100,9 @@ const createRefusals: Readonly<Record<string, string>> = {
 
 type Refused = { readonly failure: api.ApiFailure; readonly code?: string; readonly retryAfter?: number };
 
-// createLine is the plain words for a link the server would not make.
+// createLine is the plain words when making a link does not get a yes.
 function createLine(result: Refused): string {
-  if (result.failure === 'network') return 'Cannot reach the server. Try again.';
+  if (lostAnswer(result)) return `${writeRefusalLine(result, '', 'the link was made')} It may exist now: look for it below before you make another.`;
   if (result.code === DESKTOP_UNAVAILABLE) return desktopUnavailableLine;
   if (result.code === 'rate_limited') return `You have made too many links for now. Try again in ${waitWords(result.retryAfter)}.`;
   if (result.code === 'invalid_request') return 'The server did not accept those settings. Check the number of people.';
@@ -112,7 +112,7 @@ function createLine(result: Refused): string {
 // otherLine is the words for a close, a read of joiners or a disabling that
 // did not go through.
 function otherLine(result: Refused, what: string): string {
-  if (result.failure === 'network') return 'Cannot reach the server. Try again.';
+  if (result.failure === 'network') return readRefusalLine(result, 'Try again.');
   if (result.code === 'permission_denied' || result.code === 'forbidden') return `The server does not allow you to ${what}.`;
   if (result.code === 'invite_not_found') return 'That link is gone.';
   if (result.code === 'reauth_required') return 'It needs your password first.';
@@ -236,6 +236,7 @@ export function InvitePanel({
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
   const [invites, setInvites] = useState<readonly InviteV2[] | null>(null);
   const [listProblem, setListProblem] = useState<string | null>(null);
+  const [actionProblem, setActionProblem] = useState<string | null>(null);
   const listRead = useRef(0);
   // When the list was last read, so a list left open says how old it is.
   const [readAt, setReadAt] = useState<number | null>(null);
@@ -430,7 +431,10 @@ export function InvitePanel({
         if (result.code === 'invites_paused') {
           setPaused(true);
           setProblem(null);
-        } else setProblem(createLine(result));
+        } else {
+          setProblem(createLine(result));
+          if (lostAnswer(result)) refresh();
+        }
       }
     });
   }
@@ -460,12 +464,16 @@ export function InvitePanel({
     // The button that was pressed goes with the row's state: focus stays on
     // the panel's own Refresh.
     refreshButton.current?.focus();
+    setActionProblem(null);
     void api.closeInvite(id).then((result) => {
       if (result.ok) {
         setLink((shown) => shown?.id === id ? null : shown);
         refresh();
       } else if (result.failure === 'unauthorized') onUnauthorized();
-      else setListProblem(otherLine(result, 'close that link'));
+      else if (lostAnswer(result)) {
+        setActionProblem(writeRefusalLine(result, '', 'the link was closed'));
+        refresh();
+      } else setListProblem(otherLine(result, 'close that link'));
     });
   }
 
@@ -477,6 +485,10 @@ export function InvitePanel({
       return;
     }
     setJoiners(new Map(joiners).set(id, { state: 'loading' }));
+    readJoiners(id);
+  }
+
+  function readJoiners(id: number) {
     void api.memberLinkJoiners(id).then((result) => {
       if (result.ok) setJoiners((now) => (now.has(id) ? new Map(now).set(id, { state: 'shown', joiners: result.value }) : now));
       else if (result.failure === 'unauthorized') onUnauthorized();
@@ -488,6 +500,7 @@ export function InvitePanel({
   function askDisable(id: number) {
     if (!holdsMembers) return;
     setDisabled(null);
+    setActionProblem(null);
     void api.disableJoiners(id, true).then((result) => {
       if (result.ok) setAsking({ id, count: result.value.count });
       else if (result.failure === 'unauthorized') onUnauthorized();
@@ -505,7 +518,11 @@ export function InvitePanel({
         setJoiners(new Map());
         refresh();
       } else if (result.failure === 'unauthorized') onUnauthorized();
-      else setListProblem(otherLine(result, 'disable the people who joined'));
+      else if (lostAnswer(result)) {
+        setActionProblem(writeRefusalLine(result, '', 'the people who joined were disabled and the link was closed'));
+        refresh();
+        if (joiners.has(id)) readJoiners(id);
+      } else setListProblem(otherLine(result, 'disable the people who joined'));
     });
   }
 
@@ -698,6 +715,7 @@ export function InvitePanel({
               </p>
             </form>
             <h3>Your links</h3>
+            {actionProblem === null ? null : <p className="notice" role="alert">{actionProblem}</p>}
             {listProblem === null ? null : <p className="notice" role="alert">{listProblem}</p>}
             {disabled === null ? null : (
               <p role="status" className="hint">

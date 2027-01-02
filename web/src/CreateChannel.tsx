@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
+import { lostAnswer } from './admin/permissions';
 import * as api from './api';
 import { waitWords } from './Invite';
 import type { ChannelV0, ChannelVisibility } from './schema/channel';
@@ -24,7 +25,7 @@ type Line = { readonly text: string; readonly refused: boolean };
 
 // refusalLine is the plain words for a channel the server did not make.
 function refusalLine(result: { readonly failure: api.ApiFailure; readonly code?: string; readonly retryAfter?: number }, visibility: ChannelVisibility): string {
-  if (result.failure === 'network') return 'Cannot reach the server. Try again.';
+  if (lostAnswer(result)) return 'No answer from the server. This page cannot tell whether the channel was made. Look for it in the list before you make it again.';
   switch (result.code) {
     case 'channel_exists':
       return nameTaken;
@@ -49,6 +50,7 @@ function refusalLine(result: { readonly failure: api.ApiFailure; readonly code?:
 export function CreateChannel({
   onCreated,
   onUnauthorized,
+  onLost,
   asks = 0,
   canPublic = true,
   canPrivate = true,
@@ -62,6 +64,8 @@ export function CreateChannel({
   readonly canPrivate?: boolean;
   readonly onCreated: (channel: ChannelV0) => void;
   readonly onUnauthorized: () => void;
+  // No answer came: the caller reads the channels again.
+  readonly onLost?: () => void;
 }) {
   // Two of these may be on the page at once (the channel list's and the
   // console's), so the ids that tie the label and the form are made, not typed.
@@ -128,6 +132,7 @@ export function CreateChannel({
         return;
       }
       setLine({ text: refusalLine(result, visibility), refused: true });
+      if (lostAnswer(result)) onLost?.();
     });
   }
 

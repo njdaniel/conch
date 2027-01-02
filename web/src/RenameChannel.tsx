@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
+import { lostAnswer, writeRefusalLine } from './admin/permissions';
 import * as api from './api';
 import { serverLine } from './Invite';
 import type { ChannelV0 } from './schema/channel';
@@ -28,10 +29,9 @@ type Line = { readonly text: string; readonly refused: boolean };
 
 type Refusal = { readonly failure: api.ApiFailure; readonly code?: string; readonly message?: string };
 
-// refusalLine is the plain words for a rename the server did not make, but
-// for a stale name, which needs the list read again first.
+// A stale name needs the list read again before the page can say what it is.
 function refusalLine(result: Refusal): string {
-  if (result.failure === 'network') return 'Cannot reach the server. Try again.';
+  if (lostAnswer(result)) return writeRefusalLine(result, '', 'the channel was renamed');
   if (result.code === 'invalid_request') return serverLine(result.message, nameRule);
   return (result.code === undefined ? undefined : refusals[result.code]) ?? 'The server could not rename the channel. Try again.';
 }
@@ -39,9 +39,8 @@ function refusalLine(result: Refusal): string {
 // "Rename channel…" (issues #728, #1135): an operator or this channel's manager
 // renames it from the channel's ⋯ menu, in place under its row, one request per submit, however often the button is pressed.
 // It sends the name the list shows now with the new one, so a rename someone
-// else made meanwhile is refused rather than undone. Nothing changes on the
-// page until the server has said yes; the channel's answer is handed to
-// onRenamed. A refusal leaves the name as typed, to be corrected.
+// else made meanwhile is refused rather than undone. On a yes the channel's
+// answer is handed to onRenamed. A refusal leaves the name as typed, to be corrected.
 export function RenameChannel({
   channel,
   onRenamed,
@@ -55,9 +54,8 @@ export function RenameChannel({
   // back on the channel's ⋯ (issue #1135).
   readonly onClose: () => void;
   readonly onRenamed: (channel: ChannelV0) => void;
-  // The server says the channel is no longer called what the list says, or
-  // is not found: the list is read again, and this is what it is called now
-  // (null when the list no longer holds it, or could not be read).
+  // Read the list after a lost answer, an old name or a channel not found.
+  // Return its current name when the list still holds it.
   readonly onStale: (id: number) => Promise<string | null>;
   readonly onUnauthorized: () => void;
 }) {
@@ -110,6 +108,7 @@ export function RenameChannel({
       // Renamed by someone else first, or not found by that id: the list is
       // read again, and the page moves to what the channel is called now.
       const stale = result.code === 'channel_name_stale';
+      if (lostAnswer(result)) void onStale(id);
       const now = stale || result.code === api.channelNotFound ? await onStale(id) : null;
       sending.current = false;
       if (!live.current) return;

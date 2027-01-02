@@ -10,7 +10,7 @@
 // Seeing that people are in voice somewhere only says so; opening that
 // channel is the reader's choice, and joining it is the strip's Join voice,
 // as everywhere.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import * as api from '../api';
 import { voiceOccupancyV1, type VoiceOccupancyV1 } from '../schema/voice';
 import { Feed, type FeedStatus } from '../state/feed';
@@ -101,6 +101,7 @@ export function useOccupancy({
   voiceAllowed,
   reachable,
   onUnauthorized,
+  reread,
 }: {
   readonly signedIn: boolean;
   // Whether the viewer may see and use voice: a human whose access includes
@@ -109,6 +110,7 @@ export function useOccupancy({
   // Whether conchd is reached: the status line's Connected.
   readonly reachable: boolean;
   readonly onUnauthorized: () => void;
+  readonly reread?: RefObject<(() => void) | null>;
 }): InVoice {
   const [counts, setCounts] = useState<InVoice>(nobody);
   const feedRef = useRef<Feed | null>(null);
@@ -181,6 +183,12 @@ export function useOccupancy({
     };
     feedStatus.current = null;
     feedRef.current = feed;
+    // A new connection starts with a fresh list of who is in voice.
+    if (reread !== undefined) reread.current = () => {
+      if (pause !== null) realClock.clearTimeout(pause);
+      pause = null;
+      feed.start();
+    };
     feed.start();
     return () => {
       live = false;
@@ -188,8 +196,9 @@ export function useOccupancy({
       feed.stop();
       feedRef.current = null;
       feedStatus.current = null;
+      if (reread !== undefined) reread.current = null;
     };
-  }, [signedIn, voiceAllowed, onUnauthorized]);
+  }, [signedIn, voiceAllowed, onUnauthorized, reread]);
 
   // Back in reach (the status line says Connected): a feed waiting out its
   // backoff, up to 30 s, tries again at once.
