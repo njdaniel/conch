@@ -5,11 +5,65 @@
 // clock, as the page's message times always were (accessible names and tests
 // read "21:36", not "9:36 PM"). A value that is not a time is
 // returned as it came, never thrown on.
+import { useSyncExternalStore } from 'react';
+
 type Instant = string | number | Date;
 
 const hours: Intl.DateTimeFormatOptions = { hour: '2-digit', hourCycle: 'h23' };
 
 const formats = new Map<string, Intl.DateTimeFormat>();
+const listeners = new Set<() => void>();
+let zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+let poll: number | undefined;
+
+function lookAtZone() {
+  const next = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (next === zone) return;
+  zone = next;
+  formats.clear();
+  for (const listener of listeners) listener();
+}
+
+function stopLooking() {
+  window.clearInterval(poll);
+  poll = undefined;
+}
+
+function startLooking() {
+  if (poll !== undefined || document.visibilityState !== 'visible') return;
+  lookAtZone();
+  poll = window.setInterval(lookAtZone, 60_000);
+}
+
+function visibilityChanged() {
+  if (document.visibilityState !== 'visible') stopLooking();
+  else startLooking();
+}
+
+function focusGained() {
+  if (document.visibilityState === 'visible') lookAtZone();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  if (listeners.size === 1) {
+    window.addEventListener('focus', focusGained);
+    document.addEventListener('visibilitychange', visibilityChanged);
+    startLooking();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size > 0) return;
+    window.removeEventListener('focus', focusGained);
+    document.removeEventListener('visibilitychange', visibilityChanged);
+    stopLooking();
+    formats.clear();
+  };
+}
+
+export function useTimeZone(): string {
+  return useSyncExternalStore(subscribe, () => zone);
+}
 
 function format(kind: string, options: Intl.DateTimeFormatOptions, at: Instant): string {
   const date = at instanceof Date ? at : new Date(at);

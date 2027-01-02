@@ -12,6 +12,7 @@ import { holdShare } from './voice/heldshare';
 // "Your sign-ins" in the lobby (issue #496), against a stand-in conchd that
 // records each request's method and path.
 const origin = 'http://127.0.0.1:8080';
+const readerZone = process.env.TZ;
 const secret = 'conch_secret_token_value';
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -80,6 +81,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  if (readerZone === undefined) delete process.env.TZ;
+  else process.env.TZ = readerZone;
 });
 
 describe('your sign-ins', () => {
@@ -107,6 +110,18 @@ describe('your sign-ins', () => {
       if (li === here) expect(within(li).queryByRole('button', { name: 'End this sign-in' })).toBeNull();
       else expect(within(li).getByRole('button', { name: 'End this sign-in' })).toBeDefined();
     }
+    expect(reads(calls)).toEqual([{ method: 'GET', path: '/v1/credentials/mine' }]);
+  });
+
+  it('moves start times in the open list to a new reader zone without reading again', async () => {
+    process.env.TZ = 'UTC';
+    const calls = serve(listed());
+    const region = await signInAndOpen();
+    const here = await item(region, 'browser');
+    const start = within(here).getByText('Oct 17, 2026, 09:30');
+    process.env.TZ = 'America/Los_Angeles';
+    fireEvent.focus(window);
+    expect(within(here).getByText('Oct 17, 2026, 02:30')).toBe(start);
     expect(reads(calls)).toEqual([{ method: 'GET', path: '/v1/credentials/mine' }]);
   });
 

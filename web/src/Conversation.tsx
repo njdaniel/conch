@@ -40,7 +40,7 @@ import { mentions } from './useNotifications';
 import { useAuthorNames } from './useAuthorNames';
 import { JumpToLatest, clickHoldsView, messagesBelow, toNewest, useClickedRow, useNewer } from './toLatest';
 import { endOfLog, nearBottom, useWheelAhead } from './wheelAhead';
-import { dateOf, dateTimeOf, sameLocalDay, timeOf } from './time';
+import { dateOf, dateTimeOf, sameLocalDay, timeOf, useTimeZone } from './time';
 import { fromServer } from './schema/validate';
 import { useMessageTranslation, useTranslationSwap } from './translation/MessageTranslation';
 import { TranslationNotes } from './translation/ConversationNotes';
@@ -206,6 +206,7 @@ function useMessageVisibility() {
 }
 
 function MessageRow({ onShow, ...props }: MessageProps & { readonly onShow: ((id: number) => void) | undefined }) {
+  useTimeZone();
   // A profile card can return focus to the row after its message collapses.
   const row = useRef<HTMLLIElement>(null);
   if (onShow !== undefined) {
@@ -221,10 +222,10 @@ function MessageRow({ onShow, ...props }: MessageProps & { readonly onShow: ((id
 
 // Row is a message of a conversation's log or thread. It is drawn again only
 // when one of its props changed, or something it reads by itself (its
-// reactions, its translation): a key typed in a message box draws
-// none of them (issue #3817). So everything a row shows that can change must
-// come in one of those two ways, and its props must be values, or objects and
-// functions that stay the same while nothing in them does.
+// reactions, its translation, the reader's zone): a key typed in a message box
+// draws none of them (issue #3817). So everything a row shows that can change
+// must come in one of those two ways, and its props must be values, or objects
+// and functions that stay the same while nothing in them does.
 const Row = memo(MessageRow);
 
 function ShownMessage({
@@ -927,8 +928,8 @@ function newestEnd(log: HTMLElement): number | null {
 }
 
 // Rows is the log's messages and notices. It is a component of its own so that
-// what it draws from is its props and nothing else: while they stay the same,
-// as they do for a key typed in a message box, none of it is gone through
+// what it draws from is its props and the reader's zone: while they stay the
+// same, as they do for a key typed in a message box, none of it is gone through
 // again (issue #3817).
 const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, divider, replyCounts, isCollapsed, reveal, people, nets, viewer, channel, today, sentMark, openThread, threadAnchor, inlineThread, inlineThreadOpen, notices, editable, editing, editor, waitsForEdit, onEdit, onOpenThread, onConfirming, onUnauthorized }: {
   readonly list: RefObject<HTMLOListElement | null>;
@@ -965,6 +966,7 @@ const Rows = memo(function Rows({ list, items, chat, stop, linkedId, unreadId, d
   readonly onConfirming: (id: number, open: boolean) => void;
   readonly onUnauthorized: (() => void) | undefined;
 }) {
+  useTimeZone();
   // Whenever the rows are drawn, before paint: new controls (an editor, a
   // thread) join the order only in the stop message. The conversation does it
   // for the first rows, which are drawn before the list is there to go
@@ -1119,6 +1121,7 @@ export function Conversation({
   // A refusal ended a message's edits for good (issue #1031).
   readonly onEditFinal?: (id: number) => void;
 }) {
+  useTimeZone();
   // Whoever wrote here and is not in the member list is named by the
   // channel's authors route (design §13.5); the composer's mention candidates
   // stay the member list alone.

@@ -1,9 +1,9 @@
-import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { lostAnswer, writeRefusalLine } from './admin/permissions';
 import * as api from './api';
 import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { OwnCredentialV1 } from './schema/credential';
-import { dateTimeOf } from './time';
+import { dateTimeOf, useTimeZone } from './time';
 
 // "Your sign-ins" (issue #496): every browser or app signed in as this person,
 // each with "End this sign-in". One made through a sign-in link an operator
@@ -18,7 +18,7 @@ type Loaded =
   | { readonly kind: 'loading' }
   // mark: the credential this page held when the list was asked for, which
   // the row marked current is; ending it acts only while it still is.
-  | { readonly kind: 'ready'; readonly rows: readonly SignInRow[]; readonly mark: api.CredentialMark | null }
+  | { readonly kind: 'ready'; readonly list: readonly OwnCredentialV1[]; readonly rows: readonly SignInRow[]; readonly mark: api.CredentialMark | null }
   | { readonly kind: 'failed'; readonly line: string };
 
 // endLine is what the page knows after asking to end another sign-in.
@@ -124,11 +124,17 @@ export function YourSignIns({
   // Ending this browser's own sign-in waits while a password change is out:
   // it would replace the credential the row names (issue #2706).
   const replacing = useCredentialReplacing();
+  const zone = useTimeZone();
 
-  // Keep the displayed labels and ordinals stable until the next list read.
+  // Labels and ordinals stay stable until the next list read, unless a zone
+  // change moves the displayed start minutes they distinguish.
   const acceptList = useEffectEvent((list: readonly OwnCredentialV1[], mark: api.CredentialMark | null) => {
-    setLoaded({ kind: 'ready', rows: signInRows(list, accountNames, currentLabel), mark });
+    setLoaded({ kind: 'ready', list, rows: signInRows(list, accountNames, currentLabel), mark });
   });
+  const relabel = useEffectEvent(() => {
+    setLoaded((was) => was.kind === 'ready' ? { ...was, rows: signInRows(was.list, accountNames, currentLabel) } : was);
+  });
+  useLayoutEffect(() => { relabel(); }, [zone]);
 
   // A password change replaces this page's credential (issue #2706): the list
   // read before it names one that is gone, so it is read again, and a
@@ -176,7 +182,11 @@ export function YourSignIns({
       setConfirming(null);
       if (result.ok || result.code === 'credential_not_found') {
         // Gone either way: ended now, or no longer one of the caller's.
-        setLoaded((was) => (was.kind === 'ready' ? { ...was, rows: was.rows.filter(({ credential }) => credential.id !== signInId) } : was));
+        setLoaded((was) => (was.kind === 'ready' ? {
+          ...was,
+          list: was.list.filter(({ id }) => id !== signInId),
+          rows: was.rows.filter(({ credential }) => credential.id !== signInId),
+        } : was));
         setLine({ text: result.ok ? `Ended the sign-in “${label}”.` : `The sign-in “${label}” had already ended.`, refused: false });
         return;
       }

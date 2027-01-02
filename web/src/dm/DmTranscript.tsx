@@ -21,7 +21,7 @@ import { Face, usePicture } from '../pictures';
 import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import { formatSize } from '../fileSize';
 import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
-import { dateTimeOf, timeOf } from '../time';
+import { dateTimeOf, timeOf, useTimeZone } from '../time';
 import { useTranslationClient, useTranslationOffered } from '../translation/context';
 import { TranslationNotes } from '../translation/ConversationNotes';
 import { useMessageTranslation } from '../translation/MessageTranslation';
@@ -170,6 +170,7 @@ function MessageRow({ message, viewer, author, avatar, api, conversation, canWri
   readonly onEdit: (id: number, body: string) => Promise<DmFailure | null>;
   readonly onRemove: (id: number) => Promise<DmFailure | null>;
 }) {
+  useTimeZone();
   const [removing, setRemoving] = useState(false);
   const [removeProblem, setRemoveProblem] = useState('');
   const [removeBusy, setRemoveBusy] = useState(false);
@@ -505,8 +506,8 @@ function Search({ api, conversation, viewer, viewerName, name, onClose }: {
   );
 }
 
-// A row is drawn again when something of it changes, not with each key typed in
-// the box below (issue #3817).
+// A row is drawn again when something of it or the reader's zone changes, not
+// with each key typed in the box below (issue #3817).
 const Row = memo(MessageRow);
 
 export function DmTranscript(props: DmConversationViewProps) {

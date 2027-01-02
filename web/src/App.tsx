@@ -117,6 +117,7 @@ import { applyAppearance, defaultAppearance, type AppearancePreferences } from '
 import { forgetFileNames, storedName } from './spoilerFiles';
 import { askToShowApproval, forgetRefusals, useOpenApprovals, waitingByChannel, waitingForDecision } from './useOpenApprovals';
 import type { WaitingDecision } from './NotificationCenter';
+import { useTimeZone } from './time';
 
 const noUnread: ReadonlyMap<string, number> = new Map();
 const browserCallMedia: PrivateCallMedia = { connect: (_scope, grant, signal, onDisconnected) => connectPrivateCall(grant, signal, onDisconnected, browserCallStart()) };
@@ -161,6 +162,7 @@ export function App({ origin }: { readonly origin: string }) {
 }
 
 function Session({ origin, onRestart }: { readonly origin: string; readonly onRestart: () => void }) {
+  useTimeZone();
   const [auth, dispatchAuth] = useReducer(authReducer, undefined, () => initialAuth(api.hasToken()));
   const [connection, dispatchConnection] = useReducer(connectionReducer, 'signedOut');
   // The desktop server rail shows it on the active server's entry (#2725).
