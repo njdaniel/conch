@@ -17,11 +17,11 @@ The initial inline formats are PNG and JPEG. SVG, HTML, GIF, WebP and every othe
 The first pass has no dependencies:
 
 - PNG requires the complete eight-byte signature and a complete, correctly positioned 13-byte IHDR segment. Width and height come from IHDR.
-- JPEG requires SOI and walks complete marker segments to a supported start-of-frame segment. Segment lengths must fit the available bytes, and start-of-frame component length must be consistent. Width and height come from that segment.
+- JPEG requires SOI and walks complete marker segments to a supported start-of-frame segment. It first looks within 64 KiB and can retry within the first 1 MiB for files with longer camera metadata. Segment lengths must fit the available bytes, and start-of-frame component length must be consistent. Width and height come from that segment.
 - A recognized but short or malformed header is invalid. Parsing never returns dimensions from a truncated segment.
 - Zero dimensions are invalid. Either axis above 8192 or more than 25,000,000 decoded pixels is `too-large`; both limits are inclusive at the boundary.
 
-Only after those checks does validation call the browser's actual `createImageBitmap(blob, { imageOrientation: 'none' })`. A decoder rejection is invalid. The decoded width and height are independently bounded and must equal the parsed dimensions. Every successfully created bitmap is closed on every path. A browser without `createImageBitmap` returns `unavailable`, not an inline preview.
+Validation checks the 20 MiB encoded limit before reading the header. After checking the header it calls `createImageBitmap(blob, { imageOrientation: 'from-image' })`. A decoder rejection is invalid. The decoded dimensions must stay within both limits and match the header. For JPEG the two axes may also be swapped. The returned dimensions include the browser's orientation, so the thumbnail and viewer reserve the right shape while their image loads. Every successfully created bitmap is closed on every path. A browser without `createImageBitmap` returns `unavailable`, not an inline preview.
 
 The result is one of:
 
